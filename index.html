@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bento — Make a grid</title>
+<meta name="description" content="Arrange your work in a bento grid and download it as a crisp image.">
+<meta property="og:title" content="Bento — Make a grid">
+<meta property="og:description" content="Arrange your work in a bento grid and download it as a crisp image.">
+<meta property="og:image" content="./preview.png">
+<link rel="stylesheet" href="style.css">
+<script defer src="app.js"></script>
+</head>
+<body>
+<header>
+  <a class="brand" id="reset-project" href="./" aria-label="PIXO, start a new canvas" title="Start a new canvas"><img class="brand-wordmark" src="PIXO.svg" alt="" width="120" height="35"><img class="brand-mark" src="PIXO-mark.svg" alt="" width="32" height="30"></a>
+  <div class="header-actions">
+    <button id="samples" class="quiet" aria-label="Load sample"><span class="wide-label">Load sample</span><span class="mobile-label">Sample</span></button>
+    <button id="export" class="primary"><i class="wide-label" data-icon="download" aria-hidden="true"></i><span class="wide-label">Download</span><span class="mobile-label">Save</span></button>
+  </div>
+</header>
+<main>
+  <section class="workspace" aria-labelledby="workspace-title">
+    <div class="toolbar">
+      <div class="canvas-details">
+        <h1 id="workspace-title" aria-label="Your Canvas">
+          <button id="rename-canvas" type="button" title="Rename canvas"><span id="canvas-name">Your Canvas</span><i data-icon="pencil"></i></button>
+          <input id="canvas-name-input" type="text" aria-label="Canvas name" maxlength="80" hidden>
+        </h1>
+      </div>
+      <button id="shuffle"><i data-icon="shuffle"></i>Shuffle</button>
+    </div>
+    <div class="stage" id="stage">
+      <canvas id="preview" aria-label="Bento composition preview"></canvas>
+      <div id="tiles"></div>
+      <div id="empty">
+        <h2>Drop your pictures here</h2>
+        <p>Or choose images to start your grid.</p>
+        <button class="primary add"><i data-icon="plus"></i>Add images</button>
+      </div>
+    </div>
+    <p class="hint" id="hint" aria-live="polite">Drag a tile or select two tiles to swap them.</p>
+    <p id="dimensions"></p>
+  </section>
+  <aside id="settings" aria-label="Composition settings">
+    <section class="images">
+      <div class="section-title"><h2>Images</h2><button class="add" aria-label="Add images"><i data-icon="plus"></i>Add</button></div>
+      <input id="files" type="file" accept="image/*" multiple hidden>
+      <p id="image-count"></p>
+      <div id="photos"></div>
+    </section>
+    <section class="format">
+      <h2>Format</h2>
+      <div class="segmented" id="ratios" aria-label="Aspect ratio">
+        <button data-ratio="1:1">1:1</button><button data-ratio="4:5">4:5</button>
+        <button data-ratio="9:16">9:16</button><button data-ratio="16:9">16:9</button>
+      </div>
+      <label class="range"><span>Canvas corner radius <output id="canvasRadius-value"></output></span><input id="canvasRadius" type="range" min="0" max="240"></label>
+      <div class="tile-format">
+        <label class="range"><span>Gap <output id="gap-value"></output></span><input id="gap" type="range" min="0" max="48"></label>
+        <label class="range"><span>Tile corner radius <output id="radius-value"></output></span><input id="radius" type="range" min="0" max="72"></label>
+      </div>
+    </section>
+    <section class="background">
+      <h2>Background</h2>
+      <div class="segmented" id="backgrounds" aria-label="Background style">
+        <button data-background="solid">Solid</button><button data-background="gradient">Gradient</button><button data-background="grain">Grain</button>
+      </div>
+      <div class="colors">
+        <button type="button" data-colour="color" aria-haspopup="dialog"><span class="colour-swatch"></span><span id="base-colour-label">BG Colour</span></button>
+        <button type="button" data-colour="color2" id="second-color" aria-haspopup="dialog" hidden><span class="colour-swatch"></span><span>BG Colour 2</span></button>
+      </div>
+      <fieldset id="gradient-options" hidden>
+        <legend>Gradient Type</legend>
+        <div class="gradient-types">
+          <button type="button" data-gradient="linear" aria-label="Linear" title="Linear"><canvas width="100" height="52" aria-hidden="true"></canvas></button>
+          <button type="button" data-gradient="radial" aria-label="Radial" title="Radial"><canvas width="100" height="52" aria-hidden="true"></canvas></button>
+          <button type="button" data-gradient="conical" aria-label="Conical" title="Conical"><canvas width="100" height="52" aria-hidden="true"></canvas></button>
+        </div>
+      </fieldset>
+    </section>
+    <section class="text-tiles">
+      <h2>Text tiles</h2>
+      <label for="title">Catch Phrase 1</label>
+      <input id="title" type="text" maxlength="100" aria-describedby="title-count">
+      <p class="phrase-count" id="title-count">0 / 100</p>
+      <label for="phrase2">Catch Phrase 2</label>
+      <input id="phrase2" type="text" maxlength="100" aria-describedby="phrase2-count">
+      <p class="phrase-count" id="phrase2-count">0 / 100</p>
+    </section>
+  </aside>
+</main>
+<dialog id="colour-picker" aria-labelledby="picker-title">
+  <div class="picker-heading"><h2 id="picker-title">BG Colour</h2><form method="dialog"><button type="submit">Done</button></form></div>
+  <button type="button" id="colour-plane" aria-label="Colour saturation and brightness. Use arrow keys to adjust."><span></span></button>
+  <div class="picker-controls">
+    <div class="picker-sample">
+      <button type="button" id="eyedropper" aria-label="Pick a screen colour" title="Pick a screen colour"><i data-icon="pipette"></i></button>
+      <span id="current-colour" aria-hidden="true"></span>
+    </div>
+    <div class="picker-sliders">
+      <input id="colour-hue" type="range" min="0" max="359" aria-label="Hue">
+      <input id="colour-tone" type="range" min="0" max="100" step="0.1" aria-label="Tone">
+    </div>
+  </div>
+  <div class="picker-value-row">
+    <div class="value-format">
+      <select id="colour-format" aria-label="Colour value format"><option value="rgb">RGB</option><option value="hex">Hex</option></select>
+    </div>
+    <div class="picker-values" id="rgb-values">
+      <input id="colour-red" type="number" min="0" max="255" step="1" aria-label="Red">
+      <input id="colour-green" type="number" min="0" max="255" step="1" aria-label="Green">
+      <input id="colour-blue" type="number" min="0" max="255" step="1" aria-label="Blue">
+    </div>
+    <div class="picker-values" id="hex-value" hidden><input id="colour-hex" type="text" maxlength="7" spellcheck="false" autocomplete="off" aria-label="Hex colour"></div>
+  </div>
+</dialog>
+<div id="status" role="status" aria-live="polite"></div>
+</body>
+</html>
