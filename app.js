@@ -45,7 +45,7 @@ workspaceHeadline.addEventListener("pointerover", event => {
   hoveredLetters.forEach((letter, i) => letter.classList.add(hoverColours[i]));
 });
 workspaceHeadline.addEventListener("pointerleave", clearHeadlineHover);
-const defaults = { ratio: "16:9", gap: 0, radius: 0, canvasRadius: 0, background: "grain", gradient: "linear", color: "#e9e1cf", color2: "#c3d58d", title: "", phrase2: "", photos: [], order: [], weights: {}, slots: null };
+const defaults = { ratio: "16:9", gap: 0, radius: 0, canvasRadius: 0, background: "grain", gradient: "linear", color: "#e9e1cf", color2: "#c3d58d", title: "", phrase2: "", photos: [], crops: {}, order: [], weights: {}, slots: null };
 const fields = ["canvasRadius", "gap", "radius", "title", "phrase2"];
 const stage = byId("stage");
 const preview = byId("preview");
@@ -56,8 +56,9 @@ const photoColours = new Map();
 let dominantColours;
 const previewPictures = new Map();
 let state = structuredClone(defaults);
-let db, statusTimer, frame, inputFrame, saveTimer, selected, drag;
+let db, statusTimer, frame, inputFrame, cropFrame, saveTimer, selected, drag;
 let current = [];
+let swapMode = false;
 let previewWidth = 0;
 let importQueue = Promise.resolve();
 let pendingImports = 0;
@@ -444,6 +445,16 @@ function drawGradient(ctx, width, height, type) {
   ctx.fillRect(0, 0, width, height);
 }
 
+function photoCrop(image, width, height) {
+  const cover = Math.max(width / image.naturalWidth, height / image.naturalHeight);
+  return {
+    x: Math.min(1, width / (image.naturalWidth * cover)),
+    y: Math.min(1, height / (image.naturalHeight * cover))
+  };
+}
+
+const centeredCrop = { x: .5, y: .5 };
+
 function draw(canvas, cells, scale) {
   const [width, height] = sizes[state.ratio];
   if (canvas.width !== Math.round(width * scale)) canvas.width = Math.round(width * scale);
@@ -492,10 +503,11 @@ function draw(canvas, cells, scale) {
     if (image) {
       const iw = bitmap ? bitmap.width : original.naturalWidth;
       const ih = bitmap ? bitmap.height : original.naturalHeight;
-      const cover = Math.max(w / iw, h / ih);
-      const sw = Math.min(iw, w / cover);
-      const sh = Math.min(ih, h / cover);
-      ctx.drawImage(image, (iw - sw) / 2, (ih - sh) / 2, sw, sh, x, y, w, h);
+      const crop = photoCrop(original, w, h);
+      const position = state.crops[id] ?? centeredCrop;
+      const sw = iw * crop.x;
+      const sh = ih * crop.y;
+      ctx.drawImage(image, (iw - sw) * position.x, (ih - sh) * position.y, sw, sh, x, y, w, h);
     } else {
       drawTextTile(ctx, { id, x, y, w, h }, width, height, fills);
     }
@@ -506,7 +518,10 @@ function draw(canvas, cells, scale) {
 
 function syncTiles(cells) {
   const hint = byId("hint");
-  const message = selected ? "Select another tile to swap" : "Drag a tile or select two tiles to swap them.";
+  let message = "Click a photo to select it. Drag to adjust its crop.";
+  if (swapMode) message = selected ? "Select another tile to swap" : "Select two tiles or drag one onto another to swap.";
+  else if (drag?.swap) message = "Drop this tile onto another to swap.";
+  else if (cells.length > 1) message += " Hold and drag to swap.";
   if (hint.textContent !== message) hint.textContent = message;
   const [width, height] = sizes[state.ratio];
   const nodes = new Map([...tiles.children].map(node => [node.dataset.id, node]));
@@ -531,17 +546,24 @@ function syncTiles(cells) {
   for (const node of nodes.values()) node.remove();
 }
 
+function drawPreview(cells) {
+  const [width] = sizes[state.ratio];
+  const scale = Math.max(.1, Math.min(previewWidth * Math.min(devicePixelRatio, 1.5), 1600) / width);
+  draw(preview, cells, scale);
+}
+
 function paint(cells) {
   current = cells;
   const [width, height] = sizes[state.ratio];
   const radius = state.canvasRadius;
   stage.style.setProperty("--canvas-rounding", `${radius / width * 100}% / ${radius / height * 100}%`);
-  const scale = Math.max(.1, Math.min(previewWidth * Math.min(devicePixelRatio, 1.5), 1600) / width);
-  draw(preview, cells, scale);
+  drawPreview(cells);
   syncTiles(cells);
 }
 
 function render(animate = false) {
+  cancelAnimationFrame(cropFrame);
+  cropFrame = undefined;
   cancelAnimationFrame(inputFrame);
   inputFrame = undefined;
   cancelAnimationFrame(frame);
@@ -552,7 +574,10 @@ function render(animate = false) {
   stage.toggleAttribute("data-wide", state.ratio === "16:9");
   previewWidth = stage.clientWidth;
   byId("empty").hidden = !!cells.length;
-  byId("hint").hidden = cells.length < 2;
+  byId("canvas-actions").hidden = !state.photos.length && cells.length < 2;
+  byId("swap-mode").hidden = cells.length < 2;
+  if (cells.length < 2) swapMode = false;
+  byId("swap-mode").setAttribute("aria-pressed", swapMode);
   byId("dimensions").textContent = state.ratio + "  ·  " + w * 2 + " × " + h * 2 + " PNG";
   byId("export").disabled = !cells.length;
   byId("shuffle").disabled = cells.length < 2;
@@ -621,6 +646,7 @@ function deletePhoto(id) {
   previewPictures.delete(id);
   URL.revokeObjectURL(pictures.get(id).src);
   pictures.delete(id);
+  delete state.crops[id];
   photoColours.delete(id);
   dominantColours = undefined;
 }
@@ -699,6 +725,7 @@ function swap(first, second) {
   if (a < 0 || b < 0 || a === b) return;
   state.slots ??= state.order.map(tileRatio);
   [state.order[a], state.order[b]] = [state.order[b], state.order[a]];
+  swapMode = false;
   selected = null;
   render(true);
   save();
@@ -711,31 +738,135 @@ tiles.addEventListener("click", event => {
 });
 
 function selectTile(id) {
-  if (selected && selected !== id) swap(selected, id);
+  if (swapMode && selected && selected !== id) swap(selected, id);
   else {
     selected = selected === id ? null : id;
     syncTiles(current);
   }
 }
 
+byId("swap-mode").onclick = () => {
+  if (current.length < 2 || drag) return;
+  swapMode = !swapMode;
+  selected = null;
+  byId("swap-mode").setAttribute("aria-pressed", swapMode);
+  syncTiles(current);
+};
+
+function redrawCrop() {
+  if (cropFrame !== undefined) return;
+  cropFrame = requestAnimationFrame(() => {
+    cropFrame = undefined;
+    drawPreview(current);
+  });
+}
+
+function moveCrop(gesture, clientX, clientY) {
+  const { id, start, x, y, overflowX, overflowY } = gesture;
+  if (!overflowX && !overflowY) return;
+  state.crops[id] = {
+    x: overflowX ? Math.max(0, Math.min(1, start.x - (clientX - x) / overflowX)) : start.x,
+    y: overflowY ? Math.max(0, Math.min(1, start.y - (clientY - y) / overflowY)) : start.y
+  };
+  redrawCrop();
+}
+
+function restoreCrop(gesture) {
+  if (!gesture.moved || (!gesture.overflowX && !gesture.overflowY)) return;
+  if (gesture.previous) state.crops[gesture.id] = gesture.previous;
+  else delete state.crops[gesture.id];
+  redrawCrop();
+}
+
 tiles.addEventListener("pointerdown", event => {
   const tile = event.target.closest(".tile");
   if (!tile || event.button !== 0 || drag) return;
-  drag = { id: tile.dataset.id, x: event.clientX, y: event.clientY, pointer: event.pointerId };
+  const id = tile.dataset.id;
+  const image = pictures.get(id);
+  const cell = current.find(item => item.id === id);
+  const previous = state.crops[id];
+  drag = {
+    id, x: event.clientX, y: event.clientY, pointer: event.pointerId,
+    previous, start: previous ?? centeredCrop, overflowX: 0, overflowY: 0, moved: false, swap: swapMode
+  };
+  if (image && cell?.w > 0 && cell.h > 0) {
+    const crop = photoCrop(image, cell.w, cell.h);
+    const bounds = tile.getBoundingClientRect();
+    drag.overflowX = crop.x < .999999 ? bounds.width * (1 / crop.x - 1) : 0;
+    drag.overflowY = crop.y < .999999 ? bounds.height * (1 / crop.y - 1) : 0;
+  }
+  const gesture = drag;
+  if (!swapMode && current.length > 1) {
+    gesture.hold = setTimeout(() => {
+      if (drag !== gesture || gesture.moved) return;
+      gesture.swap = true;
+      selected = id;
+      syncTiles(current);
+    }, 400);
+  }
   tiles.setPointerCapture(event.pointerId);
+});
+tiles.addEventListener("pointermove", event => {
+  if (drag?.pointer !== event.pointerId) return;
+  if (!drag.moved && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) return;
+  clearTimeout(drag.hold);
+  if (!drag.moved && !drag.swap) {
+    selected = drag.id;
+    syncTiles(current);
+  }
+  drag.moved = true;
+  if (!drag.swap) moveCrop(drag, event.clientX, event.clientY);
 });
 tiles.addEventListener("pointerup", event => {
   if (drag?.pointer !== event.pointerId) return;
-  const { id, x, y } = drag;
+  const gesture = drag;
+  clearTimeout(gesture.hold);
   drag = null;
-  if (Math.hypot(event.clientX - x, event.clientY - y) < 8) {
-    selectTile(id);
+  const { id, x, y } = gesture;
+  if (!gesture.moved && Math.hypot(event.clientX - x, event.clientY - y) < 5) {
+    if (!swapMode && gesture.swap) syncTiles(current);
+    else selectTile(id);
     return;
   }
-  const target = document.elementFromPoint(event.clientX, event.clientY)?.closest(".tile")?.dataset.id;
-  if (target) swap(id, target);
+  if (gesture.swap) {
+    const target = document.elementFromPoint(event.clientX, event.clientY)?.closest(".tile")?.dataset.id;
+    if (target && target !== id) swap(id, target);
+    else syncTiles(current);
+  } else if (gesture.overflowX || gesture.overflowY) {
+    moveCrop(gesture, event.clientX, event.clientY);
+    save();
+  }
 });
-tiles.addEventListener("pointercancel", () => { drag = null; });
+function cancelCropGesture(event) {
+  if (drag?.pointer !== event.pointerId) return;
+  clearTimeout(drag.hold);
+  if (!drag.swap) restoreCrop(drag);
+  drag = null;
+  syncTiles(current);
+}
+tiles.addEventListener("pointercancel", cancelCropGesture);
+tiles.addEventListener("lostpointercapture", cancelCropGesture);
+
+tiles.addEventListener("keydown", event => {
+  const directions = { ArrowLeft: [1, 0], ArrowRight: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
+  const step = directions[event.key];
+  if (!step || drag || swapMode) return;
+  const id = event.target.closest(".tile")?.dataset.id;
+  const image = pictures.get(id);
+  const cell = current.find(item => item.id === id);
+  if (!image || !cell || cell.w <= 0 || cell.h <= 0) return;
+  const crop = photoCrop(image, cell.w, cell.h);
+  const [x, y] = step;
+  if (!((x && crop.x < .999999) || (y && crop.y < .999999))) return;
+  event.preventDefault();
+  const position = state.crops[id] ?? centeredCrop;
+  state.crops[id] = {
+    x: Math.max(0, Math.min(1, position.x + x * .05)),
+    y: Math.max(0, Math.min(1, position.y + y * .05))
+  };
+  redrawCrop();
+  save();
+});
 
 byId("shuffle").onclick = () => {
   const previous = state.order.join(",");
@@ -755,6 +886,7 @@ byId("shuffle").onclick = () => {
     vary(middle, b);
   }
   vary(0, order.length);
+  swapMode = false;
   selected = null;
   render(true);
   save();

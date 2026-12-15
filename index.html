@@ -36,7 +36,10 @@
         <button class="primary add"><i data-icon="plus"></i>Add images</button>
       </div>
     </div>
-    <p class="hint" id="hint" aria-live="polite">Drag a photo to adjust its crop. Select two tiles or drop one onto another to swap.</p>
+    <div class="canvas-actions" id="canvas-actions" hidden>
+      <p class="hint" id="hint" aria-live="polite"></p>
+      <button type="button" id="swap-mode" aria-pressed="false" hidden>Swap</button>
+    </div>
     <p id="dimensions"></p>
   </section>
   <aside id="settings" aria-label="Composition settings">
