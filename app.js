@@ -6,7 +6,6 @@ const icons = {
   download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4m4-3 5 5 5-5m-5 5V3"/>',
   shuffle: '<path d="m18 14 4 4-4 4M18 2l4 4-4 4M2 18h2.5c6 0 5-12 12-12H22M2 6h2.5c2 0 3 1 4 3m6 6c1 2 2 3 5 3H22"/>',
   plus: '<path d="M5 12h14M12 5v14"/>',
-  pencil: '<path d="m16 3 5 5M4 20l4-1L21 6l-3-3L5 16z"/>',
   pipette: '<path d="m2 22 1-4 9-9m3 3-9 9-4 1m9-13 4 4m-1-8 2-2a3 3 0 0 1 4 4l-2 2m-5-5 6 6"/>',
   x: '<path d="m18 6-12 12M6 6l12 12"/>'
 };
@@ -14,10 +13,39 @@ const icon = name => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
 document.querySelectorAll("[data-icon]").forEach(node => { node.innerHTML = icon(node.dataset.icon); });
 
 const sizes = { "1:1": [1080, 1080], "4:5": [1080, 1350], "9:16": [1080, 1920], "16:9": [1920, 1080] };
-const titleStyle = globalThis.getComputedStyle?.(byId("workspace-title"));
+const workspaceHeadline = byId("workspace-title");
+const titleStyle = globalThis.getComputedStyle?.(byId("preview"));
 const titleFamily = titleStyle?.fontFamily || "system-ui, sans-serif";
-const titleWeight = titleStyle?.fontWeight || "400";
-const defaults = { ratio: "16:9", gap: 0, radius: 0, canvasRadius: 0, background: "grain", gradient: "linear", color: "#e9e1cf", color2: "#c3d58d", canvasName: "Your Canvas", title: "", phrase2: "", photos: [], order: [], weights: {}, slots: null };
+const titleWeight = titleStyle ? "350" : "400";
+const headlineLetters = [];
+const headlineText = workspaceHeadline.textContent;
+if (headlineText) {
+  const characters = Array.from(headlineText, character => {
+    if (/\s/u.test(character)) return character;
+    const letter = document.createElement("span");
+    letter.textContent = character;
+    headlineLetters.push(letter);
+    return letter;
+  });
+  workspaceHeadline.replaceChildren(...characters);
+}
+
+const hoverColours = ["hover-orange", "hover-magenta", "hover-white"];
+let hoveredLetters = [];
+function clearHeadlineHover() {
+  hoveredLetters.forEach((letter, i) => letter.classList.remove(hoverColours[i]));
+  hoveredLetters = [];
+}
+workspaceHeadline.addEventListener("pointerover", event => {
+  if (event.pointerType !== "mouse") return;
+  const start = headlineLetters.indexOf(event.target);
+  clearHeadlineHover();
+  if (start < 0) return;
+  hoveredLetters = headlineLetters.slice(start, start + hoverColours.length);
+  hoveredLetters.forEach((letter, i) => letter.classList.add(hoverColours[i]));
+});
+workspaceHeadline.addEventListener("pointerleave", clearHeadlineHover);
+const defaults = { ratio: "16:9", gap: 0, radius: 0, canvasRadius: 0, background: "grain", gradient: "linear", color: "#e9e1cf", color2: "#c3d58d", title: "", phrase2: "", photos: [], order: [], weights: {}, slots: null };
 const fields = ["canvasRadius", "gap", "radius", "title", "phrase2"];
 const stage = byId("stage");
 const preview = byId("preview");
@@ -26,6 +54,7 @@ const motion = matchMedia("(prefers-reduced-motion: reduce)");
 const pictures = new Map();
 const photoColours = new Map();
 let dominantColours;
+const previewPictures = new Map();
 let state = structuredClone(defaults);
 let db, statusTimer, frame, inputFrame, saveTimer, selected, drag;
 let current = [];
@@ -33,7 +62,6 @@ let previewWidth = 0;
 let importQueue = Promise.resolve();
 let pendingImports = 0;
 let resetting = false;
-let exporting = false;
 
 function notify(message) {
   byId("status").textContent = message;
@@ -45,15 +73,7 @@ function openDatabase() {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open("bento-editor", 1);
     request.onupgradeneeded = () => request.result.createObjectStore("projects");
-    let blocked = false;
-    request.onblocked = () => {
-      blocked = true;
-      reject(new Error("Browser storage is blocked"));
-    };
-    request.onsuccess = () => {
-      if (blocked) request.result.close();
-      else resolve(request.result);
-    };
+    request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
 }
@@ -71,11 +91,7 @@ function flushSave() {
   return writeProject(state).catch(() => notify("Browser storage is full or unavailable. Download your grid to keep a copy."));
 }
 
-const storedPhotoBytes = new WeakMap();
-let usePhotoBytes = false;
-let saveRevision = 0;
-
-function putProject(project) {
+function writeProject(project) {
   return new Promise((resolve, reject) => {
     const transaction = db.transaction("projects", "readwrite");
     transaction.objectStore("projects").put(project, "current");
@@ -84,83 +100,37 @@ function putProject(project) {
   });
 }
 
-async function writeProject(project) {
-  const revision = ++saveRevision;
-  const sources = project.photos.map(photo => photo.blob);
-  const snapshot = structuredClone(project);
-  if (!usePhotoBytes || !snapshot.photos.length) {
-    try {
-      await putProject(snapshot);
-      return;
-    } catch (error) {
-      if (!snapshot.photos.length || !["UnknownError", "DataCloneError"].includes(error?.name)) throw error;
-      usePhotoBytes = true;
-    }
-  }
-
-  // Some WebKit storage configurations reject Blob and File values.
-  const photos = snapshot.photos.map(({ id, name, blob }, index) => {
-    const source = sources[index];
-    let bytes = storedPhotoBytes.get(source);
-    if (!bytes) {
-      bytes = source.arrayBuffer().then(buffer => {
-        storedPhotoBytes.set(source, buffer);
-        return buffer;
-      }).catch(error => {
-        storedPhotoBytes.delete(source);
-        throw error;
-      });
-      storedPhotoBytes.set(source, bytes);
-    }
-    const serialize = buffer => ({ id, name, type: blob.type, bytes: buffer });
-    return bytes instanceof ArrayBuffer ? serialize(bytes) : bytes.then(serialize);
-  });
-
-  const storedPhotos = photos.some(photo => photo instanceof Promise) ? await Promise.all(photos) : photos;
-  if (revision === saveRevision) await putProject({ ...snapshot, photos: storedPhotos });
-}
-
 globalThis.addEventListener("pagehide", flushSave);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") flushSave();
 });
 
-async function withPhoto(photo, use) {
+async function decode(photo) {
   const image = new Image();
-  const url = URL.createObjectURL(photo.blob);
+  image.src = URL.createObjectURL(photo.blob);
   try {
-    image.src = url;
     await image.decode();
-    if (!image.naturalWidth || !image.naturalHeight) throw new Error("Image has no pixels");
-    return use(image);
-  } finally {
-    image.removeAttribute("src");
-    URL.revokeObjectURL(url);
-  }
-}
-
-function scaledPhoto(image, limit) {
-  const width = image.naturalWidth || image.width;
-  const height = image.naturalHeight || image.height;
-  const scale = Math.min(1, limit / Math.max(width, height));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(width * scale));
-  canvas.height = Math.max(1, Math.round(height * scale));
-  const ctx = canvas.getContext("2d");
-  ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-  return canvas;
-}
-
-function decode(photo) {
-  return withPhoto(photo, image => {
-    const previewImage = scaledPhoto(image, 1280);
-    const thumbnail = scaledPhoto(previewImage, 96);
-    const thumbnailUrl = thumbnail.toDataURL();
-    photoColours.set(photo.id, samplePhotoColours(previewImage));
+    const longestSide = Math.max(image.naturalWidth, image.naturalHeight);
+    if (longestSide > 1600 && typeof createImageBitmap === "function") {
+      const scale = 1600 / longestSide;
+      try {
+        const bitmap = await createImageBitmap(image, {
+          resizeWidth: Math.max(1, Math.round(image.naturalWidth * scale)),
+          resizeHeight: Math.max(1, Math.round(image.naturalHeight * scale)),
+          resizeQuality: "medium"
+        });
+        previewPictures.set(photo.id, bitmap);
+      } catch {
+        // The original image remains available when resizing is unsupported.
+      }
+    }
+    photoColours.set(photo.id, samplePhotoColours(image));
     dominantColours = undefined;
-    return { image: previewImage, thumbnailUrl, ratio: image.naturalWidth / image.naturalHeight };
-  });
+    return image;
+  } catch (error) {
+    URL.revokeObjectURL(image.src);
+    throw error;
+  }
 }
 
 function activeTiles() {
@@ -172,7 +142,7 @@ function activeTiles() {
 
 function tileRatio(id) {
   const image = pictures.get(id);
-  return image ? Math.max(.32, Math.min(3.2, image.ratio)) : 1.2;
+  return image ? Math.max(.32, Math.min(3.2, image.naturalWidth / image.naturalHeight)) : 1.2;
 }
 
 // Partition the canvas recursively. Each cut follows the proportions of its
@@ -180,10 +150,8 @@ function tileRatio(id) {
 function layout() {
   const [width, height] = sizes[state.ratio];
   const ids = activeTiles();
-  const active = new Set(ids);
-  state.order = [...new Set(state.order.filter(id => active.has(id)))];
-  const ordered = new Set(state.order);
-  for (const id of ids) if (!ordered.has(id)) state.order.push(id);
+  state.order = state.order.filter(id => ids.includes(id));
+  for (const id of ids) if (!state.order.includes(id)) state.order.push(id);
   if (state.slots?.length !== ids.length) state.slots = null;
   const orderedRatios = state.slots || state.order.map(tileRatio);
   const padding = state.gap;
@@ -345,8 +313,7 @@ function textCharacters(text) {
 
 function measureLine(ctx, text, size, font, tracking = 0) {
   ctx.font = font(size);
-  // Keep complex scripts and emoji together so the browser can shape the run.
-  const letters = tracking && /^[\x20-\x7E]+$/.test(text) ? Array.from(text) : [text];
+  const letters = tracking ? textCharacters(text) : [text];
   const spacing = Math.max(tracking, -size * .12);
   const metrics = letters.map(letter => ctx.measureText(letter));
   return {
@@ -393,11 +360,7 @@ function fitPhrase(ctx, phrase, tileHeight, width, height) {
   function layoutAt(scale) {
     const size = baseSize * scale;
     const gap = Math.min(16, size * .5);
-    const measured = new Map();
-    const measure = text => {
-      if (!measured.has(text)) measured.set(text, measureLine(ctx, text, size, font, -4));
-      return measured.get(text);
-    };
+    const measure = text => measureLine(ctx, text, size, font, -4);
     const lines = [];
     if (leading) lines.push(measureLine(ctx, leading[1], size * 2, font));
     if (caption) {
@@ -481,33 +444,7 @@ function drawGradient(ctx, width, height, type) {
   ctx.fillRect(0, 0, width, height);
 }
 
-function clipRounded(ctx, x, y, width, height, radius) {
-  ctx.beginPath();
-  if (ctx.roundRect) {
-    ctx.roundRect(x, y, width, height, radius);
-  } else if (radius) {
-    ctx.moveTo(x + radius, y);
-    ctx.arcTo(x + width, y, x + width, y + height, radius);
-    ctx.arcTo(x + width, y + height, x, y + height, radius);
-    ctx.arcTo(x, y + height, x, y, radius);
-    ctx.arcTo(x, y, x + width, y, radius);
-    ctx.closePath();
-  } else ctx.rect(x, y, width, height);
-  ctx.clip();
-}
-
-function drawPhoto(ctx, image, { x, y, w, h }) {
-  const iw = image.naturalWidth || image.width;
-  const ih = image.naturalHeight || image.height;
-  const cover = Math.max(w / iw, h / ih);
-  const sw = Math.min(iw, w / cover);
-  const sh = Math.min(ih, h / cover);
-  ctx.drawImage(image, (iw - sw) / 2, (ih - sh) / 2, sw, sh, x, y, w, h);
-}
-
-const grainPatterns = new WeakMap();
-
-function draw(canvas, cells, scale, includePhotos = true) {
+function draw(canvas, cells, scale) {
   const [width, height] = sizes[state.ratio];
   if (canvas.width !== Math.round(width * scale)) canvas.width = Math.round(width * scale);
   if (canvas.height !== Math.round(height * scale)) canvas.height = Math.round(height * scale);
@@ -516,7 +453,9 @@ function draw(canvas, cells, scale, includePhotos = true) {
   ctx.clearRect(0, 0, width, height);
   ctx.save();
   if (state.canvasRadius > 0) {
-    clipRounded(ctx, 0, 0, width, height, state.canvasRadius);
+    ctx.beginPath();
+    ctx.roundRect(0, 0, width, height, state.canvasRadius);
+    ctx.clip();
   }
   if (state.background === "gradient") drawGradient(ctx, width, height, state.gradient);
   else {
@@ -524,8 +463,7 @@ function draw(canvas, cells, scale, includePhotos = true) {
     ctx.fillRect(0, 0, width, height);
   }
   if (state.background === "grain") {
-    if (!grainPatterns.has(ctx)) grainPatterns.set(ctx, ctx.createPattern(grain, "repeat"));
-    ctx.fillStyle = grainPatterns.get(ctx);
+    ctx.fillStyle = ctx.createPattern(grain, "repeat");
     ctx.fillRect(0, 0, width, height);
   }
   const fills = [];
@@ -542,15 +480,25 @@ function draw(canvas, cells, scale, includePhotos = true) {
       fills.push(toHex(fallback) === toHex(fills[0]) ? (fallback === black ? white : black) : fallback);
     }
   }
-  for (const cell of cells) {
-    const { id, x, y, w, h, alpha = 1 } = cell;
-    const photo = pictures.get(id);
-    if ((photo && !includePhotos) || alpha === 0) continue;
+  for (const { id, x, y, w, h, alpha = 1 } of cells) {
     ctx.save();
     ctx.globalAlpha = alpha;
-    clipRounded(ctx, x, y, w, h, Math.min(state.radius, w / 2, h / 2));
-    if (photo) drawPhoto(ctx, photo.image, cell);
-    else drawTextTile(ctx, cell, width, height, fills);
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, Math.min(state.radius, w / 2, h / 2));
+    ctx.clip();
+    const original = pictures.get(id);
+    const bitmap = canvas === preview ? previewPictures.get(id) : null;
+    const image = bitmap || original;
+    if (image) {
+      const iw = bitmap ? bitmap.width : original.naturalWidth;
+      const ih = bitmap ? bitmap.height : original.naturalHeight;
+      const cover = Math.max(w / iw, h / ih);
+      const sw = Math.min(iw, w / cover);
+      const sh = Math.min(ih, h / cover);
+      ctx.drawImage(image, (iw - sw) / 2, (ih - sh) / 2, sw, sh, x, y, w, h);
+    } else {
+      drawTextTile(ctx, { id, x, y, w, h }, width, height, fills);
+    }
     ctx.restore();
   }
   ctx.restore();
@@ -588,12 +536,8 @@ function paint(cells) {
   const [width, height] = sizes[state.ratio];
   const radius = state.canvasRadius;
   stage.style.setProperty("--canvas-rounding", `${radius / width * 100}% / ${radius / height * 100}%`);
-  const scale = Math.max(.1, Math.min(
-    previewWidth * Math.min(devicePixelRatio, 1.5) / width,
-    1600 / Math.max(width, height)
-  ));
-  if (cells.length) draw(preview, cells, scale);
-  else if (preview.width !== 1 || preview.height !== 1) preview.width = preview.height = 1;
+  const scale = Math.max(.1, Math.min(previewWidth * Math.min(devicePixelRatio, 1.5), 1600) / width);
+  draw(preview, cells, scale);
   syncTiles(cells);
 }
 
@@ -610,7 +554,7 @@ function render(animate = false) {
   byId("empty").hidden = !!cells.length;
   byId("hint").hidden = cells.length < 2;
   byId("dimensions").textContent = state.ratio + "  ·  " + w * 2 + " × " + h * 2 + " PNG";
-  byId("export").disabled = exporting || !cells.length;
+  byId("export").disabled = !cells.length;
   byId("shuffle").disabled = cells.length < 2;
   document.querySelectorAll("[data-ratio], [data-background]").forEach(button => {
     button.setAttribute("aria-pressed", button.dataset.ratio === state.ratio || button.dataset.background === state.background);
@@ -657,8 +601,7 @@ function renderPhotos() {
     button.setAttribute("aria-label", button.title);
     const thumb = document.createElement("img");
     thumb.alt = "";
-    thumb.decoding = "async";
-    thumb.src = pictures.get(photo.id).thumbnailUrl;
+    thumb.src = pictures.get(photo.id).src;
     button.append(thumb);
     button.insertAdjacentHTML("beforeend", "<i>" + icon("x") + "</i>");
     button.onclick = () => {
@@ -674,6 +617,9 @@ function renderPhotos() {
 }
 
 function deletePhoto(id) {
+  previewPictures.get(id)?.close();
+  previewPictures.delete(id);
+  URL.revokeObjectURL(pictures.get(id).src);
   pictures.delete(id);
   photoColours.delete(id);
   dominantColours = undefined;
@@ -789,11 +735,7 @@ tiles.addEventListener("pointerup", event => {
   const target = document.elementFromPoint(event.clientX, event.clientY)?.closest(".tile")?.dataset.id;
   if (target) swap(id, target);
 });
-for (const type of ["pointercancel", "lostpointercapture"]) {
-  tiles.addEventListener(type, event => {
-    if (drag?.pointer === event.pointerId) drag = null;
-  });
-}
+tiles.addEventListener("pointercancel", () => { drag = null; });
 
 byId("shuffle").onclick = () => {
   const previous = state.order.join(",");
@@ -834,7 +776,6 @@ function scheduleEdit() {
       } else {
         inputFrame = undefined;
         cancelAnimationFrame(frame);
-        syncBackgroundControls();
         paint(layout());
       }
     });
@@ -918,7 +859,6 @@ for (const field of fields) {
 
 const gradientButtons = [...document.querySelectorAll("[data-gradient]")];
 const colourButtons = [...document.querySelectorAll("[data-colour]")];
-let gradientSwatches;
 
 function syncBackgroundControls() {
   const isGradient = state.background === "gradient";
@@ -932,12 +872,9 @@ function syncBackgroundControls() {
   for (const button of gradientButtons) {
     const type = button.dataset.gradient;
     button.setAttribute("aria-pressed", type === state.gradient);
-    if (gradientSwatches !== state.color + state.color2) {
-      const canvas = button.querySelector("canvas");
-      drawGradient(canvas.getContext("2d"), canvas.width, canvas.height, type);
-    }
+    const canvas = button.querySelector("canvas");
+    drawGradient(canvas.getContext("2d"), canvas.width, canvas.height, type);
   }
-  gradientSwatches = state.color + state.color2;
 }
 
 for (const button of gradientButtons) {
@@ -1016,6 +953,7 @@ function applyPickerColour(hex, activeField) {
   paintPicker(hex, activeField);
   if (state[colourField] === hex) return;
   state[colourField] = hex;
+  syncBackgroundControls();
   scheduleEdit();
 }
 
@@ -1159,45 +1097,6 @@ eyedropper.onclick = async () => {
   }
 };
 
-const renameCanvas = byId("rename-canvas");
-const nameInput = byId("canvas-name-input");
-const canvasName = byId("canvas-name");
-const workspaceTitle = byId("workspace-title");
-
-function syncCanvasName() {
-  canvasName.textContent = state.canvasName;
-  workspaceTitle.setAttribute("aria-label", state.canvasName);
-}
-
-renameCanvas.onclick = () => {
-  nameInput.value = state.canvasName;
-  nameInput.hidden = false;
-  renameCanvas.hidden = true;
-  nameInput.focus();
-  nameInput.select();
-};
-
-function finishRename(commit, returnFocus) {
-  if (nameInput.hidden) return;
-  const name = nameInput.value.trim() || defaults.canvasName;
-  if (commit && state.canvasName !== name) {
-    state.canvasName = name;
-    syncCanvasName();
-    save();
-    flushSave();
-  }
-  nameInput.hidden = true;
-  renameCanvas.hidden = false;
-  if (returnFocus) renameCanvas.focus();
-}
-
-nameInput.addEventListener("blur", () => finishRename(true, false));
-nameInput.addEventListener("keydown", event => {
-  if (event.isComposing || (event.key !== "Enter" && event.key !== "Escape")) return;
-  event.preventDefault();
-  finishRename(event.key === "Enter", true);
-});
-
 document.querySelectorAll("[data-ratio], [data-background]").forEach(button => {
   button.onclick = () => {
     const [key, value] = Object.entries(button.dataset)[0];
@@ -1227,53 +1126,22 @@ stage.ondragover = event => {
   event.preventDefault();
   stage.classList.add("drop");
 };
-stage.ondragleave = event => {
-  if (!(event.relatedTarget instanceof Node) || !stage.contains(event.relatedTarget)) {
-    stage.classList.remove("drop");
-  }
-};
+stage.ondragleave = event => { if (!stage.contains(event.relatedTarget)) stage.classList.remove("drop"); };
 stage.ondrop = event => {
   event.preventDefault();
   stage.classList.remove("drop");
   addPhotos([...event.dataTransfer.files]);
 };
 
-for (const type of ["dragover", "drop"]) {
-  globalThis.addEventListener(type, event => {
-    if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
-  });
-}
-
-byId("export").onclick = async () => {
-  if (exporting) return;
-  exporting = true;
-  byId("export").disabled = true;
-  notify("Preparing PNG…");
+byId("export").onclick = () => {
   const canvas = document.createElement("canvas");
-
-  try {
-    const cells = layout();
-    const photos = new Map(state.photos.map(photo => [photo.id, photo]));
-    const [width, height] = sizes[state.ratio];
-    const { radius, canvasRadius } = state;
-    const filename = "bento-" + state.ratio.replace(":", "x") + ".png";
-    draw(canvas, cells, 2, false);
-    const ctx = canvas.getContext("2d");
-    ctx.imageSmoothingQuality = "high";
-    if (canvasRadius) clipRounded(ctx, 0, 0, width, height, canvasRadius);
-    for (const cell of cells) {
-      const photo = photos.get(cell.id);
-      if (!photo) continue;
-      await withPhoto(photo, image => {
-        const { x, y, w, h } = cell;
-        ctx.save();
-        clipRounded(ctx, x, y, w, h, Math.min(radius, w / 2, h / 2));
-        drawPhoto(ctx, image, cell);
-        ctx.restore();
-      });
+  draw(canvas, layout(), 2);
+  const filename = "bento-" + state.ratio.replace(":", "x") + ".png";
+  canvas.toBlob(blob => {
+    if (!blob) {
+      notify("Could not create the PNG. Try downloading again.");
+      return;
     }
-    const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
-    if (!blob) throw new Error("PNG encoding failed");
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
@@ -1282,14 +1150,8 @@ byId("export").onclick = async () => {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
-    notify("PNG ready for download.");
-  } catch {
-    notify("Could not create the PNG. Try downloading again.");
-  } finally {
-    canvas.width = canvas.height = 1;
-    exporting = false;
-    byId("export").disabled = !activeTiles().length;
-  }
+    notify("PNG downloaded");
+  }, "image/png");
 };
 
 const observer = new ResizeObserver(([entry]) => {
@@ -1309,19 +1171,14 @@ async function initialize() {
       request.onerror = () => reject(request.error);
     });
     if (saved) {
-      const { number, label, ...project } = saved;
+      const { number, label, canvasName, ...project } = saved;
       state = { ...defaults, ...project, photos: [] };
       state.title = limitPhrase(state.title);
       state.phrase2 = limitPhrase(project.phrase2 ?? [number, label].filter(Boolean).join(" "));
       if (state.gradient === "star") state.gradient = defaults.gradient;
-      for (const { id, name, blob, bytes, type } of saved.photos) {
+      for (const photo of saved.photos) {
         try {
-          const photo = { id, name, blob: blob ?? new Blob([bytes], { type }) };
-          if (bytes instanceof ArrayBuffer) {
-            usePhotoBytes = true;
-            storedPhotoBytes.set(photo.blob, bytes);
-          }
-          pictures.set(id, await decode(photo));
+          pictures.set(photo.id, await decode(photo));
           state.photos.push(photo);
         } catch {
           notify("Some saved images could not be opened.");
@@ -1331,7 +1188,6 @@ async function initialize() {
   } catch {
     notify("Browser storage is unavailable. Download your grid before closing Bento.");
   }
-  syncCanvasName();
   syncPhrasePlaceholders();
   syncPhraseCounter("title");
   syncPhraseCounter("phrase2");
